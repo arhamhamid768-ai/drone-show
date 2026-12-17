@@ -60,10 +60,10 @@ export const FORMATIONS: FormationMeta[] = [
     id: 'clay_heart',
     index: '04',
     name: 'Mitti Da Khilona',
-    subtitle: 'Beat-pulsing 3D ember heart beneath a misty moon',
+    subtitle: 'Beat-pulsing 3D heart, shockwaves & shattering clay shards',
     startSec: 22.4,
-    endSec: 28.0,
-    durationSec: 5.6,
+    endSec: 32.3,
+    durationSec: 9.9,
     accentHex: '#FB7185',
   },
   {
@@ -71,9 +71,9 @@ export const FORMATIONS: FormationMeta[] = [
     index: '05',
     name: 'Dil Mod De',
     subtitle: '3D celestial moon sphere, heart & ascending embers',
-    startSec: 28.0,
+    startSec: 32.3,
     endSec: 37.1,
-    durationSec: 9.1,
+    durationSec: 4.8,
     accentHex: '#F59E0B',
   },
   {
@@ -495,48 +495,90 @@ export function computeFormationTargets(
         cb = 1.0 * twinkle;
       }
     } else if (id === 'clay_heart') {
-      // "Ohh, dil sada naiyo mitti da khilona" — sharp beating 3D heart
+      // "Ohh, dil sada naiyo mitti da khilona" — crisp 3D beating ruby heart + shockwave + shattering outer clay shards
       const beatPulse = 1 + beat * 0.22 + bass * 0.1;
-      const shatterWave = Math.max(0, Math.sin(time * 1.5)) * (0.28 + beat * 0.2);
 
-      if (i < 500) {
-        const t = (i / 500) * Math.PI * 2;
-        const phi = (r1 - 0.5) * Math.PI * 0.82;
-        const ringDepth = Math.cos(phi);
-        const scale = (1.05 - Math.abs(Math.sin(phi)) * 0.22) * beatPulse;
-        const hx = 15.5 * Math.pow(Math.sin(t), 3) * scale * ringDepth;
-        const hy =
-          (12.5 * Math.cos(t) -
-            4.8 * Math.cos(2 * t) -
+      if (i < 340) {
+        // 4 structured front-to-back 3D heart contours for a razor-sharp solid heart
+        const slice = i % 4;
+        const perSlice = 85;
+        const step = Math.floor(i / 4);
+        const t = (step / perSlice) * Math.PI * 2;
+        const depthOffsets = [-3.6, -1.2, 1.2, 3.6];
+        const depthZ = depthOffsets[slice];
+        const contourScale = (1.0 - Math.abs(depthZ) * 0.065) * beatPulse;
+
+        x = 15.2 * Math.pow(Math.sin(t), 3) * contourScale;
+        y =
+          -1.5 +
+          (12.2 * Math.cos(t) -
+            4.7 * Math.cos(2 * t) -
             1.9 * Math.cos(3 * t) -
             Math.cos(4 * t)) *
-          scale;
-        const hz = Math.sin(phi) * 6.5 * (1 - (Math.abs(t - Math.PI) / Math.PI) * 0.35);
+            contourScale;
+        z = depthZ * (1 + beat * 0.15);
+        w = Math.sin(t * 2 + time * 1.4) * 4.0;
 
-        const shardOffset = r2 > 0.68 ? shatterWave * (r3 * 8 + 1.5) : 0;
-        const len = Math.hypot(hx, hy, hz) || 1;
-        x = hx + (hx / len) * shardOffset;
-        y = hy + (hy / len) * shardOffset;
-        z = hz + (hz / len) * shardOffset;
-        w = Math.sin(t * 2 + time * 1.6) * 4.5;
+        const isOuterContour = slice === 1 || slice === 2;
+        cr = 1.0;
+        cg = (isOuterContour ? 0.26 : 0.42) + beat * 0.28;
+        cb = (isOuterContour ? 0.44 : 0.56) + treble * 0.18;
+      } else if (i < 460) {
+        // Dual expanding heartbeat shockwave rings radiating outward on the beat
+        const wi = i - 340;
+        const ring = wi < 60 ? 0 : 1;
+        const pt = ((wi % 60) / 60) * Math.PI * 2;
+        const wavePhase = (time * 1.25 + ring * 0.5) % 1;
+        const waveScale = (1.08 + wavePhase * 0.52 + beat * 0.12);
+
+        x = 15.2 * Math.pow(Math.sin(pt), 3) * waveScale;
+        y =
+          -1.5 +
+          (12.2 * Math.cos(pt) -
+            4.7 * Math.cos(2 * pt) -
+            1.9 * Math.cos(3 * pt) -
+            Math.cos(4 * pt)) *
+            waveScale;
+        z = (ring === 0 ? 4.4 : -4.4) * (1 - wavePhase * 0.3);
+        w = wavePhase * 5;
+
+        const fade = 1.0 - wavePhase * 0.42;
+        cr = 1.0 * fade;
+        cg = (0.76 + beat * 0.2) * fade;
+        cb = (0.58 + treble * 0.2) * fade;
+      } else if (i < 600) {
+        // Shattering outer "mitti" (terracotta clay) shards breaking off outside the unbroken heart
+        const si = i - 460;
+        const shardId = Math.floor(si / 14); // 10 cohesive clay shards
+        const localIdx = si % 14;
+        const shardAngle = (shardId / 10) * Math.PI * 2 + time * 0.22;
+        const driftCycle = (time * 0.55 + shardId * 0.19) % 1;
+        const shardDist = 20.5 + driftCycle * 7.5 + beat * 1.8;
+        const spreadA = shardAngle + (localIdx % 5 - 2) * 0.045;
+        const spreadY = ((Math.floor(localIdx / 5) - 1) * 1.35) + driftCycle * 6.5;
+
+        x = Math.cos(spreadA) * shardDist;
+        y = -2.0 + Math.sin(shardAngle * 2) * 7.5 + spreadY;
+        z = Math.sin(spreadA) * shardDist * 0.65;
+        w = Math.cos(shardAngle + time) * 4.5;
 
         cr = 1.0;
-        cg = 0.4 + ringDepth * 0.32 + beat * 0.15;
-        cb = 0.24 + treble * 0.25;
+        cg = 0.52 + driftCycle * 0.36;
+        cb = 0.16 + driftCycle * 0.32;
       } else {
-        // Misty full moon sphere in upper corner
-        const mi = i - 500;
-        const fy = 1 - (mi / 219) * 2;
+        // Misty full moon sphere in upper-left corner matching the video shot
+        const mi = i - 600;
+        const fy = 1 - (mi / 119) * 2;
         const radAtY = Math.sqrt(Math.max(0, 1 - fy * fy));
         const theta = mi * 2.39996 + time * 0.25;
-        const rad = 5.4 + beat * 0.6;
-        x = -15 + Math.cos(theta) * radAtY * rad;
-        y = 14 + fy * rad;
-        z = -9 + Math.sin(theta) * radAtY * rad;
+        const rad = 4.8 + beat * 0.55;
+        x = -16 + Math.cos(theta) * radAtY * rad;
+        y = 15 + fy * rad;
+        z = -10 + Math.sin(theta) * radAtY * rad;
         w = Math.cos(time + fy) * 3.5;
         cr = 1.0;
-        cg = 0.9;
-        cb = 0.72;
+        cg = 0.92;
+        cb = 0.74;
       }
     } else if (id === 'moon_finale') {
       const beatScale = 1 + beat * 0.2 + bass * 0.08;
