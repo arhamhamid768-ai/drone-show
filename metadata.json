@@ -1,0 +1,8 @@
+{
+  "name": "Nocturne Swarm — 3D Drone Light Show",
+  "description": "Interactive 3D night-sky drone light show synchronized with ambient electronic music and live video-to-drone choreography.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
