@@ -1107,31 +1107,36 @@ function startCanvas2DFallback(
     }
 
     // 7. Depth-Sort all 720 Drones back-to-front for crisp 3D depth occlusion & perspective trails
-    let visibleCount = 0;
     for (let i = 0; i < DRONE_COUNT; i++) {
       const idx = i * 3;
       const p = project(curPos[idx], curPos[idx + 1], curPos[idx + 2]);
-      if (!p) continue;
-      const item = sortItems[visibleCount++];
+      const item = sortItems[i];
       item.idx = i;
-      item.sx = p.sx;
-      item.sy = p.sy;
-      item.cz = p.cz;
-      item.scale = p.scale;
+      if (!p) {
+        item.cz = -1e9;
+        item.sx = 0;
+        item.sy = 0;
+        item.scale = 0;
+      } else {
+        item.sx = p.sx;
+        item.sy = p.sy;
+        item.cz = p.cz;
+        item.scale = p.scale;
+      }
     }
 
-    sortItems.length = visibleCount;
     sortItems.sort((a, b) => b.cz - a.cz);
 
-    for (let k = 0; k < visibleCount; k++) {
+    for (let k = 0; k < DRONE_COUNT; k++) {
       const item = sortItems[k];
+      if (item.cz <= 1.2) continue;
       const i = item.idx;
       const idx = i * 3;
 
       const depthFactor = THREE.MathUtils.clamp(1.18 - item.cz / 135, 0.38, 1.08);
-      const r = Math.min(255, Math.floor(curCol[idx] * 255));
-      const g = Math.min(255, Math.floor(curCol[idx + 1] * 255));
-      const b = Math.min(255, Math.floor(curCol[idx + 2] * 255));
+      const r = Math.max(0, Math.min(255, Math.floor(curCol[idx] * 255)));
+      const g = Math.max(0, Math.min(255, Math.floor(curCol[idx + 1] * 255)));
+      const b = Math.max(0, Math.min(255, Math.floor(curCol[idx + 2] * 255)));
 
       // Draw crisp 3D motion trail only when moving fast during transitions
       const hBase = i * TRAIL_STEPS * 3;
@@ -1200,9 +1205,6 @@ function startCanvas2DFallback(
         }
       }
     }
-
-    // Restore full array length for next frame
-    sortItems.length = DRONE_COUNT;
 
     ctx.restore();
     ctx.restore();

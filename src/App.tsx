@@ -62,10 +62,12 @@ export default function App() {
         void soundtrack.unlockAudio();
       }
     };
-    window.addEventListener('pointerdown', onFirstGesture, { once: true });
+    window.addEventListener('click', onFirstGesture, { once: true });
+    window.addEventListener('touchend', onFirstGesture, { once: true });
     window.addEventListener('keydown', onFirstGesture, { once: true });
     return () => {
-      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('click', onFirstGesture);
+      window.removeEventListener('touchend', onFirstGesture);
       window.removeEventListener('keydown', onFirstGesture);
     };
   }, [audioUnlocked, soundtrack]);
@@ -225,7 +227,7 @@ export default function App() {
   const handleResetAttachedVideo = useCallback(async () => {
     setVideoError(null);
     await soundtrack.resetToAttachedVideo();
-    setVideoLabel('Biba Sada — 4D Drone Show');
+    setVideoLabel('Biba Sada — 3D Drone Show');
     setIsCustomVideo(false);
     setVideoVisualSync(false);
     setAutoVideoChoreo(true);

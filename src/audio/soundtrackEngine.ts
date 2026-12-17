@@ -13,9 +13,8 @@ export type AudioSourceMode = 'video' | 'synth';
 
 export class SoundtrackEngine {
   private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
-  private videoGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
+  private streamSourceNode: MediaStreamAudioSourceNode | null = null;
   private freqData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(512));
 
   private isPlaying = true;
@@ -30,7 +29,6 @@ export class SoundtrackEngine {
 
   // Video sync state
   private videoEl: HTMLVideoElement | null = null;
-  private videoSourceNode: MediaElementAudioSourceNode | null = null;
   private videoObjectUrl: string | null = null;
   private sampleCanvas: HTMLCanvasElement;
   private sampleCtx: CanvasRenderingContext2D;
@@ -52,49 +50,68 @@ export class SoundtrackEngine {
       const video = document.createElement('video');
       video.loop = true;
       video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
       video.preload = 'auto';
       video.muted = true;
-      video.volume = 1.0;
+      video.volume = this.volume;
+      // Keep attached offscreen in DOM so Safari/Firefox/mobile never throttle detached media
+      video.style.position = 'fixed';
+      video.style.width = '1px';
+      video.style.height = '1px';
+      video.style.opacity = '0';
+      video.style.pointerEvents = 'none';
+      video.style.left = '-9999px';
+      video.style.top = '-9999px';
+      if (document.body) {
+        document.body.appendChild(video);
+      }
       this.videoEl = video;
     }
     return this.videoEl;
   }
 
-  private ensureAudioGraph(): AudioContext {
-    if (!this.ctx) {
+  /**
+   * Non-destructive audio analyser tap for custom uploaded videos using captureStream().
+   * Never uses createMediaElementSource() so native <video> audio playback is never
+   * silenced by CORS or suspended AudioContext across Safari/Firefox/Edge/mobile.
+   */
+  private tryAttachStreamAnalyser(video: HTMLVideoElement): void {
+    if (this.streamSourceNode) return;
+    const capVideo = video as HTMLVideoElement & {
+      captureStream?: () => MediaStream;
+      mozCaptureStream?: () => MediaStream;
+    };
+    const captureFn = capVideo.captureStream || capVideo.mozCaptureStream;
+    if (typeof captureFn !== 'function') return;
+
+    try {
+      const stream = captureFn.call(video);
+      if (!stream || stream.getAudioTracks().length === 0) return;
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
-      this.ctx = new AudioCtx();
-      this.analyser = this.ctx.createAnalyser();
-      // 1024 FFT -> 512 bins (~46 Hz per bin) for tight bass vs vocal vs treble separation
-      this.analyser.fftSize = 1024;
-      this.analyser.smoothingTimeConstant = 0.72;
-      this.freqData = new Uint8Array(
-        new ArrayBuffer(this.analyser.frequencyBinCount)
-      );
-
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.isMuted ? 0 : this.volume;
-
-      this.videoGain = this.ctx.createGain();
-      this.videoGain.gain.value = 1;
-
-      this.videoGain.connect(this.masterGain);
-      this.masterGain.connect(this.analyser);
-      this.analyser.connect(this.ctx.destination);
-
-      const video = this.ensureVideoElement();
-      if (!this.videoSourceNode) {
-        this.videoSourceNode = this.ctx.createMediaElementSource(video);
-        this.videoSourceNode.connect(this.videoGain);
+      if (!AudioCtx) return;
+      if (!this.ctx) {
+        this.ctx = new AudioCtx();
       }
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+      if (!this.analyser) {
+        this.analyser = this.ctx.createAnalyser();
+        this.analyser.fftSize = 1024;
+        this.analyser.smoothingTimeConstant = 0.72;
+        this.freqData = new Uint8Array(
+          new ArrayBuffer(this.analyser.frequencyBinCount)
+        );
+      }
+      this.streamSourceNode = this.ctx.createMediaStreamSource(stream);
+      this.streamSourceNode.connect(this.analyser);
+    } catch {
+      // Optional FFT analyser; native <video> audio still plays cleanly
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
-    return this.ctx;
   }
 
   public async initAttachedVideo(): Promise<void> {
@@ -130,6 +147,8 @@ export class SoundtrackEngine {
     this.updateVideoFrameSample(true);
 
     if (this.isPlaying) {
+      video.muted = this.audioUnlocked ? this.isMuted : true;
+      video.volume = this.volume;
       try {
         await video.play();
       } catch {
@@ -137,7 +156,7 @@ export class SoundtrackEngine {
         try {
           await video.play();
         } catch {
-          // Will start on first gesture
+          // Will start on first user click
         }
       }
     }
@@ -148,42 +167,61 @@ export class SoundtrackEngine {
     if (this.videoObjectUrl) {
       URL.revokeObjectURL(this.videoObjectUrl);
     }
+    if (this.streamSourceNode) {
+      this.streamSourceNode.disconnect();
+      this.streamSourceNode = null;
+    }
     this.videoObjectUrl = URL.createObjectURL(file);
-    this.ensureAudioGraph();
     this.audioUnlocked = true;
     const video = await this.loadVideoUrl(this.videoObjectUrl);
     video.muted = this.isMuted;
+    video.volume = this.volume;
     if (this.isPlaying) {
-      await video.play();
+      try {
+        await video.play();
+      } catch {
+        // Playback can resume on user click
+      }
     }
+    this.tryAttachStreamAnalyser(video);
     return video;
   }
 
   /**
-   * Unlocks Web Audio, resumes AudioContext, and restarts video from 00:00 if
-   * it was silently drifting before audio was enabled so show + sound align 1:1.
+   * Unlocks native <video> audio SYNCHRONOUSLY inside the user gesture call stack
+   * so Safari, Firefox, Edge, Chrome, and mobile browsers immediately unmute & play.
    */
-  public async unlockAudio(): Promise<void> {
+  public unlockAudio(): Promise<void> {
     const wasLocked = !this.audioUnlocked;
-    const ctx = this.ensureAudioGraph();
-    if (ctx.state === 'suspended') {
-      await ctx.resume();
-    }
     this.audioUnlocked = true;
+
     const video = this.ensureVideoElement();
     video.muted = this.isMuted;
+    video.volume = this.volume;
+
     if (wasLocked && video.currentTime > 1.2 && !this.videoObjectUrl) {
       video.currentTime = 0;
     }
+
+    if (this.ctx?.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+
     if (this.isPlaying) {
-      if (video.paused) {
-        try {
-          await video.play();
-        } catch {
-          // Ignore buffering
-        }
+      const playPromise = video.play();
+      if (playPromise) {
+        return playPromise
+          .then(() => {
+            if (this.videoObjectUrl) {
+              this.tryAttachStreamAnalyser(video);
+            }
+          })
+          .catch(() => {
+            // Ignore autoplay restriction if still loading
+          });
       }
     }
+    return Promise.resolve();
   }
 
   public setFormation(_formation: FormationId): void {
@@ -195,40 +233,40 @@ export class SoundtrackEngine {
     if (this.videoEl && this.audioUnlocked) {
       this.videoEl.muted = muted;
     }
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(
-        muted ? 0 : this.volume,
-        this.ctx.currentTime,
-        0.04
-      );
-    }
   }
 
   public setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol));
-    if (this.masterGain && this.ctx && !this.isMuted) {
-      this.masterGain.gain.setTargetAtTime(
-        this.volume,
-        this.ctx.currentTime,
-        0.04
-      );
+    if (this.videoEl) {
+      this.videoEl.volume = this.volume;
     }
   }
 
-  public async play(): Promise<void> {
+  public play(): Promise<void> {
     this.isPlaying = true;
-    const ctx = this.ensureAudioGraph();
-    if (ctx.state === 'suspended') {
-      await ctx.resume();
-    }
     this.audioUnlocked = true;
+
     const video = this.ensureVideoElement();
     video.muted = this.isMuted;
-    try {
-      await video.play();
-    } catch {
-      // Fallback
+    video.volume = this.volume;
+
+    if (this.ctx?.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
     }
+
+    const playPromise = video.play();
+    if (playPromise) {
+      return playPromise
+        .then(() => {
+          if (this.videoObjectUrl) {
+            this.tryAttachStreamAnalyser(video);
+          }
+        })
+        .catch(() => {
+          // Fallback
+        });
+    }
+    return Promise.resolve();
   }
 
   public pause(): void {
@@ -267,6 +305,10 @@ export class SoundtrackEngine {
       URL.revokeObjectURL(this.videoObjectUrl);
       this.videoObjectUrl = null;
     }
+    if (this.streamSourceNode) {
+      this.streamSourceNode.disconnect();
+      this.streamSourceNode = null;
+    }
     return this.loadVideoUrl(ATTACHED_VIDEO_URL);
   }
 
@@ -277,13 +319,25 @@ export class SoundtrackEngine {
 
   private updateVideoFrameSample(force: boolean): void {
     const video = this.videoEl;
-    if (!video || video.readyState < 2) return;
+    if (
+      !video ||
+      video.readyState < 2 ||
+      video.videoWidth === 0 ||
+      video.videoHeight === 0
+    ) {
+      return;
+    }
     const now = performance.now();
     if (!force && now - this.lastSampleTime < 38) return;
     this.lastSampleTime = now;
 
-    this.sampleCtx.drawImage(video, 0, 0, this.sampleW, this.sampleH);
-    const imgData = this.sampleCtx.getImageData(0, 0, this.sampleW, this.sampleH).data;
+    let imgData: Uint8ClampedArray;
+    try {
+      this.sampleCtx.drawImage(video, 0, 0, this.sampleW, this.sampleH);
+      imgData = this.sampleCtx.getImageData(0, 0, this.sampleW, this.sampleH).data;
+    } catch {
+      return;
+    }
 
     const totalPixels = this.sampleW * this.sampleH;
     const brightIndices: number[] = [];
@@ -323,12 +377,16 @@ export class SoundtrackEngine {
 
   public getAudioBands(elapsedTime: number): AudioBands {
     const now = performance.now();
-    const dt = this.lastBandUpdate ? Math.min(0.1, (now - this.lastBandUpdate) * 0.001) : 0.016;
+    const dt = this.lastBandUpdate
+      ? Math.min(0.1, (now - this.lastBandUpdate) * 0.001)
+      : 0.016;
     this.lastBandUpdate = now;
 
     const vt = this.getCurrentTime();
     const isAttachedSong = !this.videoObjectUrl;
-    const exact = isAttachedSong ? sampleSongEnvelope(vt) : { exactBass: 0, exactBeat: 0 };
+    const exact = isAttachedSong
+      ? sampleSongEnvelope(vt)
+      : { exactBass: 0, exactBeat: 0 };
 
     let liveBass = 0;
     let liveMid = 0;
@@ -376,11 +434,11 @@ export class SoundtrackEngine {
     }
 
     if (isAttachedSong) {
-      const bass = Math.max(exact.exactBass, liveBass);
-      const beat = Math.max(exact.exactBeat, liveBeat);
+      const bass = exact.exactBass;
+      const beat = exact.exactBeat;
       const introSway = vt < 7.35 ? 0.15 + Math.sin(elapsedTime * 1.8) * 0.06 : 0.3;
-      const mid = Math.max(liveMid, beat * 0.55 + introSway * 0.4);
-      const treble = Math.max(liveTreble, beat * 0.45 + introSway * 0.3);
+      const mid = beat * 0.55 + introSway * 0.4;
+      const treble = beat * 0.45 + introSway * 0.3;
       return {
         bass,
         mid,
@@ -412,15 +470,27 @@ export class SoundtrackEngine {
 
   public dispose(): void {
     this.pause();
+    this.loadedUrl = null;
+    this.audioUnlocked = false;
     if (this.videoObjectUrl) {
       URL.revokeObjectURL(this.videoObjectUrl);
       this.videoObjectUrl = null;
     }
+    if (this.streamSourceNode) {
+      this.streamSourceNode.disconnect();
+      this.streamSourceNode = null;
+    }
     if (this.videoEl) {
       this.videoEl.removeAttribute('src');
+      this.videoEl.load();
+      if (this.videoEl.parentNode) {
+        this.videoEl.parentNode.removeChild(this.videoEl);
+      }
+      this.videoEl = null;
     }
+    this.analyser = null;
     if (this.ctx) {
-      void this.ctx.close();
+      void this.ctx.close().catch(() => {});
       this.ctx = null;
     }
   }
